@@ -1,0 +1,52 @@
+INSTAGRAM ANALYZER 2.0.1 — WINDOWS QUICK START
+================================================
+
+This is the Python edition. It is not a standalone EXE.
+
+1. Install Python 3.10 or newer if you do not already have it:
+   https://www.python.org/downloads/windows/
+   Keep Tcl/Tk and the Python launcher enabled if offered. Adding Python to
+   PATH is useful. Check in Command Prompt: py -3 --version
+
+2. Extract the entire ZIP into one folder. Do not run directly inside the ZIP.
+   Keep analyzer.py, tracker.py and Start_Instagram_Analyzer.bat together.
+
+3. Double-click Start_Instagram_Analyzer.bat.
+
+4. If Smart App Control blocks the downloaded BAT file, do not disable your
+   Windows security protections. After reviewing the source, open the extracted
+   folder in File Explorer, click its address bar, type cmd and press Enter.
+   Then run:
+       py -3 analyzer.py
+   If py is not found but Python is installed on PATH, try:
+       python --version
+       python analyzer.py
+   If Windows also blocks this method, do not force it; consult your security
+   settings or administrator. The application is unsigned.
+
+5. OPTIONAL PHOTO PREVIEWS: install Pillow in the same Python environment:
+       py -3 -m pip install Pillow
+   Or, if you use python instead of py:
+       python -m pip install Pillow
+   This requires internet for installation only. The app runs offline.
+   Without Pillow, use the default photo viewer for JPEG/WebP and other formats.
+
+6. EXPORT SETTINGS: Meta Accounts Center > Export your information.
+   Choose Instagram, export to device, All available information, All time,
+   JSON, Higher quality. Select every ZIP part of that same export in the
+   app using Import ZIP (multiple parts), or open the extracted folder.
+   HTML follower lists work, but chat bubbles require JSON messages.
+
+7. HISTORY: Save only complete, newer exports of the same Instagram account.
+   Use two saved snapshots to compare changes. The history is not encrypted:
+       %LOCALAPPDATA%\InstagramFollowerTracker\history.json
+   Clear history deletes snapshots, not the original ZIPs.
+
+8. TROUBLESHOOTING: If counts are wrong, check all-time range and ZIP parts.
+   If chats are missing, confirm JSON and messages are included. For media
+   playback, use a local player supporting the exported file format.
+   Never upload your private export to a public issue or an unknown website.
+
+Full instructions: Instagram_Analyzer_User_Guide.pdf
+Source and feature overview: README.md
+Tests: py -3 -m unittest -v
