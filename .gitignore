@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+*.zip
+*.exe
+*.log
+history.json
+exports/
+export/
+private/
+instagram-*/
+.DS_Store
+Thumbs.db
