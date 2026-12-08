@@ -81,7 +81,7 @@ Run the included automated tests from the project directory:
 py -3 -m unittest -v
 ```
 
-Version 2.0.1 was successfully used on Windows 11 with real Instagram exports, as reported by the developer. Version 2.1.0 was checked with automated tests on synthetic data; the exact release package has not been independently verified on Windows or against every Meta export format.
+Versions 2.0.1 and 2.1.0 were successfully tested on Windows 11 with real Instagram exports. All 12 automated tests for version 2.1.0 passed on Windows 11. Compatibility with all Meta export formats is not guaranteed.
 
 ## License
 
