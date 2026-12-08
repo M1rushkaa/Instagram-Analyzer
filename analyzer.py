@@ -1,14 +1,17 @@
-"""Instagram Analyzer 2.0.1 — local archive reader; no network client."""
+"""Instagram Analyzer 2.1.0 — local archive reader; no network client."""
 import csv, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from html.parser import HTMLParser
+from urllib.parse import urlsplit
+import webbrowser
+import math
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from tracker import Tracker, load_lists, snapshot, save_history, BG, PANEL, CARD, TEXT, MUTED, ACCENT, BORDER, MAX_FILE
+from tracker import Tracker, load_lists, snapshot, save_history, BG, PANEL, CARD, TEXT, MUTED, ACCENT, BORDER, MAX_FILE, clean_user
 
-APP = 'Instagram Analyzer 2.0.1'
+APP = 'Instagram Analyzer 2.1.0'
 IMAGES = {'.jpg','.jpeg','.png','.gif','.webp','.bmp','.tif','.tiff','.heic'}
 VIDEOS = {'.mp4','.mov','.webm','.m4v','.avi','.3gp'}
 AUDIO = {'.mp3','.m4a','.aac','.wav','.ogg','.opus','.flac','.oga','.amr'}
@@ -132,6 +135,51 @@ def date(ts):
         t=float(ts); return datetime.fromtimestamp(t/1000 if abs(t)>1e11 else t).strftime('%d.%m.%Y %H:%M')
     except (ValueError,TypeError,OverflowError,OSError): return ''
 
+def timestamp_seconds(value):
+    if isinstance(value,bool): return None
+    try:
+        t=float(value)
+        if abs(t)>1e11: t/=1000
+        if not math.isfinite(t) or t<=0: return None
+        datetime.fromtimestamp(t)
+        return t
+    except (ValueError,TypeError,OverflowError,OSError): return None
+
+def profile_url(username):
+    user=clean_user(username)
+    if not user or user in {'p','reel','reels','tv','accounts','direct','explore','stories','_u','about','legal','developer'}: return None
+    return 'https://www.instagram.com/'+user+'/'
+
+def post_url(value):
+    """Only direct Instagram post/reel links; discard tracking parameters."""
+    if not isinstance(value,str): return None
+    try:
+        u=urlsplit(value.strip())
+        if u.scheme not in ('http','https') or u.netloc.lower() not in ('instagram.com','www.instagram.com','m.instagram.com'): return None
+        m=re.fullmatch(r'/(p|reel|reels|tv)/([A-Za-z0-9_-]+)/?',u.path)
+        if m: return 'https://www.instagram.com/'+('reel' if m[1]=='reels' else m[1])+'/'+m[2]+'/'
+    except ValueError: pass
+    return None
+
+def activity_actions(record):
+    links=[]; owner=None; comment=None
+    if not isinstance(record,dict): return links,owner,comment
+    fields=record.get('string_map_data',{})
+    if isinstance(fields,dict):
+        def field(name):
+            obj=next((v for k,v in fields.items() if k.casefold()==name),None)
+            return obj.get('value') if isinstance(obj,dict) else obj
+        owner=clean_user(field('media owner') or field('username') or field('author'))
+        comment=field('comment')
+    for key,value in flatten(record):
+        # Do not mistake a URL typed inside a comment for the commented post.
+        if key.lower().split('.')[-1] in ('href','uri','url','link','permalink','media_url','post_url'):
+            link=post_url(value)
+            if link and link not in links: links.append(link)
+    if owner is None and links:
+        owner=clean_user(record.get('title')) or clean_user(record.get('username'))
+    return links,owner,comment if isinstance(comment,str) else None
+
 def category(name):
     n=name.lower(); b=PurePosixPath(n).name
     if 'messages/' in n: return 'Messages - source files'
@@ -149,7 +197,7 @@ def category(name):
 
 class Archive:
     def __init__(self,paths):
-        self.paths=[Path(p) for p in paths]; self.zips=[]; self.files={}; self.duplicates=[]; self.unsafe=0; self.media_kinds={}
+        self.paths=[Path(p) for p in paths]; self.zips=[]; self.files={}; self.duplicates=[]; self.unsafe=0; self.media_kinds={}; self.media_dates=None; self.media_date_errors=0
         try:
             for path in self.paths:
                 if path.is_dir():
@@ -196,6 +244,49 @@ class Archive:
     def kind(self,name):
         if name not in self.media_kinds: self.media_kinds[name]=media_kind(name,self)
         return self.media_kinds[name]
+    def index_media_dates(self):
+        """Use explicit metadata only, never archive or extraction timestamps."""
+        if self.media_dates is not None: return self.media_dates
+        dates={}; self.media_date_errors=0
+        def walk(node, source, inherited=None, in_message=False):
+            if isinstance(node, dict):
+                own=next((v for k in ('timestamp_ms','creation_timestamp','timestamp','taken_at','created_at') if (v:=timestamp_seconds(node.get(k))) is not None),None)
+                stamp=inherited if in_message and inherited is not None else (own if own is not None else inherited)
+                for key in ('uri','path','file_path','media_path'):
+                    v=node.get(key)
+                    if stamp is None or not isinstance(v,str) or Path(v).suffix.lower() not in MEDIA: continue
+                    n=self.resolve(v,source)
+                    if n:
+                        priority=2 if in_message else 1
+                        old=dates.get(n)
+                        if old is None or priority>old[1] or (priority==old[1] and stamp<old[0]):
+                            dates[n]=(stamp,priority)
+                for k,v in node.items():
+                    if isinstance(v,(dict,list)):
+                        walk(v,source,stamp,in_message)
+            elif isinstance(node,list):
+                for v in node: walk(v,source,inherited,in_message)
+        for n in self.files:
+            if not n.lower().endswith('.json'): continue
+            is_chat=bool(CHAT_RE.fullmatch(PurePosixPath(n).name))
+            if not is_chat and category(n)!='Posts and stories': continue
+            try:
+                obj=self.obj(n)
+                if is_chat:
+                    rows=obj.get('messages',[]) if isinstance(obj,dict) else obj
+                    if not isinstance(rows,list): raise ValueError('Unknown message format')
+                    for row in rows:
+                        if isinstance(row,dict):
+                            sent=timestamp_seconds(row.get('timestamp_ms'))
+                            if sent is not None: walk(row,n,sent,True)
+                            else: walk(row,n)
+                else: walk(obj,n)
+            except (ValueError,TypeError,OSError,RuntimeError,zipfile.BadZipFile,RecursionError):
+                self.media_date_errors+=1
+        self.media_dates=dates
+        return dates
+    def media_date(self,name):
+        return self.index_media_dates().get(name,(None,0))[0]
     def followers(self):
         # A full Instagram export can also include Threads follower lists.
         # Exclude Threads before pairing files or checking for duplicates.
@@ -273,7 +364,7 @@ class Analyzer(Tracker):
         super().__init__(); self.title(APP); self.geometry('1320x980'); self.minsize(1000,700); self.resizable(True,True); self.protocol('WM_DELETE_WINDOW',self.on_close)
     def build_ui(self):
         header=tk.Frame(self,bg=BG); header.pack(fill='x',padx=20,pady=(14,9))
-        left=tk.Frame(header,bg=BG); left.pack(side='left'); self.label(left,APP,23,bold=True).pack(anchor='w'); self.label(left,'PRIVATE ARCHIVE  /  OFFLINE  /  VERSION 2.0.1',9,MUTED).pack(anchor='w')
+        left=tk.Frame(header,bg=BG); left.pack(side='left'); self.label(left,APP,23,bold=True).pack(anchor='w'); self.label(left,'PRIVATE ARCHIVE  /  OFFLINE  /  VERSION 2.1.0',9,MUTED).pack(anchor='w')
         ttk.Button(header,text='Import ZIP (multiple parts)',style='Accent.TButton',command=self.import_zip).pack(side='right',padx=5)
         ttk.Button(header,text='Open folder',command=self.import_folder).pack(side='right',padx=5)
         ttk.Button(header,text='Close archive',command=self.close_archive).pack(side='right',padx=5)
@@ -283,7 +374,21 @@ class Analyzer(Tracker):
                     lightcolor=BG, darkcolor=BG, tabmargins=(0, 0, 0, 0))
         s.configure('Analyzer.TNotebook.Tab', background=PANEL, foreground=MUTED,
                     padding=(17, 8), font=('Segoe UI', 10), bordercolor=BORDER,
-                    lightcolor=PANEL, darkcolor=PANEL, focuscolor=TEXT)
+                    lightcolor=PANEL, darkcolor=PANEL)
+        # Remove only the tab's dotted focus decoration; retain keyboard focus
+        # and the selected tab's existing color, font and padding.
+        def without_tab_focus(layout):
+            result = []
+            for element, options in layout:
+                options = dict(options)
+                if 'children' in options:
+                    options['children'] = without_tab_focus(options['children'])
+                if element.rsplit('.', 1)[-1] == 'focus':
+                    result.extend(options.get('children', []))
+                else:
+                    result.append((element, options))
+            return result
+        s.layout('Analyzer.TNotebook.Tab', without_tab_focus(s.layout('TNotebook.Tab')))
         # Clam has a built-in selected-tab padding of 6/4/6/2. Override it
         # explicitly so the selected tab never shrinks to the theme default.
         s.map('Analyzer.TNotebook.Tab',
@@ -299,6 +404,7 @@ class Analyzer(Tracker):
         for key,title in [('home','Overview'),('followers','Followers'),('chat','Messages'),('data','Activity and data'),('media','Gallery'),('files','All files')]:
             f=tk.Frame(self.tabs,bg=BG,width=1000,height=560); f.pack_propagate(False); self.tabs.add(f,text=title,sticky='nsew'); self.pages[key]=f
         self.follower_host=self.pages['followers']; super().build_ui()
+        self.tree.bind('<Button-3>',self.follower_menu); self.tree.bind('<Double-1>',self.follower_open)
         ttk.Button(self.follower_host,text='Follower history chart',command=self.history_graph).pack(side='bottom',anchor='e',padx=24,pady=3)
         self.build_home(); self.build_chat(); self.build_data(); self.build_media(); self.build_files()
     def entry(self,parent,var):
@@ -333,12 +439,13 @@ class Analyzer(Tracker):
         p=self.pages['data']; bar=tk.Frame(p,bg=BG); bar.pack(fill='x',padx=10,pady=10); self.group=ttk.Combobox(bar,state='readonly',values=GROUPS,width=27); self.group.pack(side='left'); self.group.bind('<<ComboboxSelected>>',lambda e:self.render_data_files()); self.group.set(GROUPS[0]); self.data_file=ttk.Combobox(bar,state='readonly',width=46); self.data_file.pack(side='left',fill='x',expand=True,padx=8); self.data_file.bind('<<ComboboxSelected>>',lambda e:self.load_data_file()); ttk.Button(bar,text='Load',command=self.load_data_file).pack(side='right')
         bar=tk.Frame(p,bg=BG); bar.pack(fill='x',padx=10,pady=4); self.data_query=tk.StringVar(); self.entry(bar,self.data_query).bind('<Return>',lambda e:self.filter_data()); ttk.Button(bar,text='Search',command=self.filter_data).pack(side='left'); ttk.Button(bar,text='Results CSV',command=self.data_csv).pack(side='right',padx=4)
         nav=tk.Frame(p,bg=BG); nav.pack(fill='x',padx=10,pady=4); ttk.Button(nav,text='‹ Previous',command=lambda:self.move_data(-1)).pack(side='left'); self.data_count=self.label(nav,'',10,MUTED); self.data_count.pack(side='left',expand=True); ttk.Button(nav,text='Next ›',command=lambda:self.move_data(1)).pack(side='right')
-        split=tk.PanedWindow(p,orient='vertical',bg=BORDER,sashwidth=5); split.pack(fill='both',expand=True,padx=10,pady=7); top=tk.Frame(split,bg=PANEL); bottom=tk.Frame(split,bg=PANEL); split.add(top,minsize=180); split.add(bottom,minsize=150); self.data_tree=self.treeview(top,[('date','Date',160),('value','Record',800)]); self.data_tree.bind('<<TreeviewSelect>>',self.select_data); self.data_detail=self.textview(bottom)
+        split=tk.PanedWindow(p,orient='vertical',bg=BORDER,sashwidth=5); split.pack(fill='both',expand=True,padx=10,pady=7); top=tk.Frame(split,bg=PANEL); bottom=tk.Frame(split,bg=PANEL); split.add(top,minsize=180); split.add(bottom,minsize=150); self.data_tree=self.treeview(top,[('date','Date',160),('value','Record',800)]); self.data_tree.bind('<<TreeviewSelect>>',self.select_data); self.data_detail=self.textview(bottom); self.data_tree.bind('<Button-3>',self.data_menu); self.data_tree.bind('<Double-1>',self.data_open)
+        self.data_link_bar=tk.Frame(bottom,bg=PANEL); self.data_link_bar.pack(fill='x',pady=3)
         self.data_attachments=ttk.Combobox(bottom,state='readonly'); self.data_attachments.pack(fill='x',pady=3); ttk.Button(bottom,text='Open selected media',command=lambda:self.open_media(self.data_attachments.get())).pack(anchor='e')
     def build_media(self):
-        p=self.pages['media']; bar=tk.Frame(p,bg=BG); bar.pack(fill='x',padx=10,pady=8); self.media_type=ttk.Combobox(bar,state='readonly',values=['All','Photos','Videos','Audio','Unknown'],width=18); self.media_type.set('All'); self.media_type.pack(side='left'); self.media_type.bind('<<ComboboxSelected>>',lambda e:self.filter_media()); self.media_query=tk.StringVar(); self.entry(bar,self.media_query).bind('<Return>',lambda e:self.filter_media()); ttk.Button(bar,text='Search',command=self.filter_media).pack(side='left')
+        p=self.pages['media']; bar=tk.Frame(p,bg=BG); bar.pack(fill='x',padx=10,pady=8); self.media_type=ttk.Combobox(bar,state='readonly',values=['All','Photos','Videos','Audio','Unknown'],width=18); self.media_type.set('All'); self.media_type.pack(side='left'); self.media_type.bind('<<ComboboxSelected>>',lambda e:self.filter_media()); self.media_query=tk.StringVar(); self.entry(bar,self.media_query).bind('<Return>',lambda e:self.filter_media()); ttk.Button(bar,text='Search',command=self.filter_media).pack(side='left'); self.media_sort=ttk.Combobox(bar,state='readonly',values=['File path','Newest first','Oldest first'],width=15); self.media_sort.set('File path'); self.media_sort.pack(side='left',padx=(8,0)); self.media_sort.bind('<<ComboboxSelected>>',lambda e:self.filter_media())
         nav=tk.Frame(p,bg=BG); nav.pack(fill='x',padx=10,pady=4); ttk.Button(nav,text='‹ Previous',command=lambda:self.move_media(-1)).pack(side='left'); self.media_count=self.label(nav,'',10,MUTED); self.media_count.pack(side='left',expand=True); ttk.Button(nav,text='Next ›',command=lambda:self.move_media(1)).pack(side='right')
-        split=tk.PanedWindow(p,orient='horizontal',bg=BORDER,sashwidth=5); split.pack(fill='both',expand=True,padx=10,pady=6); left=tk.Frame(split,bg=PANEL); right=tk.Frame(split,bg=PANEL,padx=8,pady=8); split.add(left,minsize=350,width=610,stretch='always'); split.add(right,minsize=300,width=520,stretch='always'); right.pack_propagate(False); self.media_tree=self.treeview(left,[('path','File / path',430),('kind','Type',85),('size','MB',70)]); self.media_tree.bind('<<TreeviewSelect>>',self.preview_media); self.media_tree.bind('<Double-1>',lambda e:self.open_media(self.selected_media()))
+        split=tk.PanedWindow(p,orient='horizontal',bg=BORDER,sashwidth=5); split.pack(fill='both',expand=True,padx=10,pady=6); left=tk.Frame(split,bg=PANEL); right=tk.Frame(split,bg=PANEL,padx=8,pady=8); split.add(left,minsize=350,width=610,stretch='always'); split.add(right,minsize=300,width=520,stretch='always'); right.pack_propagate(False); self.media_tree=self.treeview(left,[('path','File / path',295),('date','Date',145),('kind','Type',75),('size','MB',60)]); self.media_tree.bind('<<TreeviewSelect>>',self.preview_media); self.media_tree.bind('<Double-1>',self.media_open_row); self.media_tree.bind('<Button-3>',self.media_menu); self.media_tree.heading('date',command=self.toggle_media_date)
         self.media_preview=self.label(right,'Select a photo, video or audio file.',11,MUTED,PANEL,wraplength=440); self.media_preview.pack(fill='both',expand=True); self.media_preview.bind('<Double-1>',lambda e:self.open_media(self.selected_media())); self.media_info=self.label(right,'',9,MUTED,PANEL,wraplength=440); self.media_info.pack(fill='x'); ttk.Button(right,text='Open full size / Play',command=lambda:self.open_media(self.selected_media())).pack(fill='x',pady=4); ttk.Button(right,text='Save a copy',command=lambda:self.save_media(self.selected_media())).pack(fill='x')
     def build_files(self):
         p=self.pages['files']; bar=tk.Frame(p,bg=BG); bar.pack(fill='x',padx=10,pady=8); self.files_query=tk.StringVar(); self.entry(bar,self.files_query).bind('<Return>',lambda e:self.render_files()); ttk.Button(bar,text='Search files',command=self.render_files).pack(side='left'); self.file_count=self.label(bar,'',10,MUTED); self.file_count.pack(side='right'); split=tk.PanedWindow(p,orient='vertical',bg=BORDER,sashwidth=5); split.pack(fill='both',expand=True,padx=10,pady=6); a=tk.Frame(split,bg=PANEL); b=tk.Frame(split,bg=PANEL); split.add(a,minsize=200); split.add(b,minsize=180); self.files_tree=self.treeview(a,[('path','Archive path',800),('size','MB',75)]); self.files_tree.bind('<<TreeviewSelect>>',self.preview_file); self.file_detail=self.textview(b); ttk.Button(b,text='Open selected media',command=lambda:self.open_media(self.selected_file())).pack(anchor='e')
@@ -431,7 +538,9 @@ class Analyzer(Tracker):
         self.settext(self.home_text,'Archive closed. Follower history remains saved.'); self.global_status.config(text='Archive closed.'); self.media_preview.config(image='',text='Select a media file.'); self.photo=None; self.media_info.config(text='')
         # Clear only copies made by this app. An external player may keep a handle open on Windows.
         for p in list(self.temporary_files.values()):
-            try: p.unlink(missing_ok=True)
+            try:
+                p.unlink(missing_ok=True)
+                if p.parent != Path(self.temp.name): p.parent.rmdir()
             except OSError: pass
         self.temporary_files.clear()
     def refresh_archive(self):
@@ -493,7 +602,7 @@ class Analyzer(Tracker):
         names=sorted(n for n in self.archive.files if category(n)==self.group.get() and Path(n).suffix.lower() in TEXT_EXT) if self.archive else []
         self.data_file['values']=names; self.data_file.set(names[0] if names else ''); self.load_data_file()
     def load_data_file(self):
-        n=self.data_file.get(); self.data_rows=[]; self.data_source=n; self.data_query.set(''); self.settext(self.data_detail,''); self.data_attachments.set(''); self.data_attachments['values']=[]
+        n=self.data_file.get(); self.data_rows=[]; self.data_source=n; self.data_query.set(''); self.settext(self.data_detail,''); self.clear_data_links(); self.data_attachments.set(''); self.data_attachments['values']=[]
         if self.archive and n in self.archive.files:
             try:
                 if n.lower().endswith('.json'): self.data_rows=record_rows(self.archive.obj(n))
@@ -504,13 +613,13 @@ class Analyzer(Tracker):
         q=self.data_query.get().casefold().strip(); self.data_filtered=[x for x in self.data_rows if not q or q in json.dumps(x,ensure_ascii=False).casefold()]; self.data_page=0; self.render_data()
     def move_data(self,d): self.data_page=max(0,min(max(0,(len(self.data_filtered)-1)//300),self.data_page+d)); self.render_data()
     def render_data(self):
-        self.data_tree.delete(*self.data_tree.get_children()); start=self.data_page*300; total=len(self.data_filtered)
+        self.data_tree.delete(*self.data_tree.get_children()); self.clear_data_links(); self.settext(self.data_detail,''); self.data_attachments.set(''); self.data_attachments['values']=[]; start=self.data_page*300; total=len(self.data_filtered)
         for i,r in enumerate(self.data_filtered[start:start+300],start): self.data_tree.insert('','end',iid=str(i),values=row_summary(r))
         self.data_count.config(text=f'{start+1 if total else 0}–{min(start+300,total)} / {total} records')
     def select_data(self,e=None):
         sel=self.data_tree.selection()
         if not sel or not self.archive: return
-        r=self.data_filtered[int(sel[0])]; self.settext(self.data_detail,json.dumps(r,ensure_ascii=False,indent=2)); a=attachments(r,self.archive,self.data_source); self.data_attachments['values']=a; self.data_attachments.set(a[0] if a else '')
+        r=self.data_filtered[int(sel[0])]; self.settext(self.data_detail,json.dumps(r,ensure_ascii=False,indent=2)); a=attachments(r,self.archive,self.data_source); self.data_attachments['values']=a; self.data_attachments.set(a[0] if a else ''); self.show_data_links(r)
     def data_csv(self): self.write_csv('activity.csv',['date','record','JSON'],[(*row_summary(r),json.dumps(r,ensure_ascii=False)) for r in self.data_filtered])
     def write_csv(self,filename,headers,rows):
         if not rows: return
@@ -523,18 +632,27 @@ class Analyzer(Tracker):
                 w=csv.writer(f,delimiter=';'); w.writerow(headers); w.writerows([[safe(x) for x in r] for r in rows])
         except OSError as e: messagebox.showerror('CSV error',str(e),parent=self)
     def filter_media(self):
-        q=self.media_query.get().casefold(); kind=self.media_type.get(); self.media_filtered=sorted(n for n in self.archive.files if Path(n).suffix.lower() in MEDIA and q in n.casefold() and (kind=='All' or self.archive.kind(n)==kind)) if self.archive else []; self.media_page=0; self.render_media()
+        q=self.media_query.get().casefold(); kind=self.media_type.get(); self.media_filtered=sorted(n for n in self.archive.files if Path(n).suffix.lower() in MEDIA and q in n.casefold() and (kind=='All' or self.archive.kind(n)==kind)) if self.archive else []
+        if self.archive:
+            self.archive.index_media_dates()
+            order=self.media_sort.get()
+            if order!='File path':
+                def key(n):
+                    t=self.archive.media_date(n)
+                    return (t is None, 0 if t is None else (-t if order=='Newest first' else t),n)
+                self.media_filtered.sort(key=key)
+        self.media_page=0; self.render_media()
     def move_media(self,d): self.media_page=max(0,min(max(0,(len(self.media_filtered)-1)//300),self.media_page+d)); self.render_media()
     def render_media(self):
         self.media_tree.delete(*self.media_tree.get_children()); self.media_preview.config(image='',text='Select a media file.'); self.photo=None; self.media_info.config(text=''); start=self.media_page*300; total=len(self.media_filtered)
-        for i,n in enumerate(self.media_filtered[start:start+300],start): self.media_tree.insert('','end',iid=str(i),values=(n,self.archive.kind(n),f'{self.archive.files[n][2]/1024**2:.2f}'))
-        self.media_count.config(text=f'{start+1 if total else 0}–{min(start+300,total)} / {total} media files')
+        for i,n in enumerate(self.media_filtered[start:start+300],start): self.media_tree.insert('','end',iid=str(i),values=(n,date(self.archive.media_date(n)) or 'Unknown',self.archive.kind(n),f'{self.archive.files[n][2]/1024**2:.2f}'))
+        self.media_count.config(text=f'{start+1 if total else 0}–{min(start+300,total)} / {total} media files' + (f' • {self.archive.media_date_errors} metadata files skipped' if self.archive and self.archive.media_date_errors else ''))
     def selected_media(self):
         s=self.media_tree.selection(); return self.media_filtered[int(s[0])] if s else None
     def preview_media(self,e=None):
         n=self.selected_media(); self.media_preview.config(image='',text=''); self.photo=None
         if not n or not self.archive: return
-        kind=self.archive.kind(n); self.media_info.config(text=f'{kind} • {n}')
+        kind=self.archive.kind(n); stamp,priority=self.archive.index_media_dates().get(n,(None,0)); self.media_info.config(text=f'{kind} • {n}\n'+(('Sent: ' if priority==2 else 'Export metadata: ')+date(stamp) if stamp is not None else 'Date unavailable in export'))
         if kind!='Photos': self.media_preview.config(text=f'{kind}\nOpen full size / Play to view the file.'); return
         # Keep the larger preview inside the available gallery panel.
         preview_width=min(520,max(1,self.media_preview.winfo_width()-16))
@@ -551,6 +669,80 @@ class Analyzer(Tracker):
                 im=tk.PhotoImage(data=self.archive.read(n,32*1024**2)); ratio=max(1,(max(im.width()/preview_width,im.height()/preview_height).__ceil__())); self.photo=im.subsample(ratio,ratio); self.media_preview.config(image=self.photo)
             except Exception: self.media_preview.config(text='Preview unavailable.\nOpen the photo in your photo viewer.')
         except Exception: self.media_preview.config(text='Preview unavailable.\nTry opening the media file.')
+    def copy_text(self,value):
+        if value is not None:
+            self.clipboard_clear(); self.clipboard_append(str(value))
+            self.global_status.config(text='Copied to clipboard.')
+    def open_url(self,url):
+        # Only an explicit user action can open a validated Instagram URL.
+        if not url: return
+        if not (post_url(url)==url or re.fullmatch(r'https://www\.instagram\.com/[A-Za-z0-9._]{1,30}/',url)): return
+        try:
+            if not webbrowser.open(url): messagebox.showwarning('Browser unavailable','Could not open your default browser.',parent=self)
+        except Exception as e: messagebox.showerror('Could not open browser',str(e),parent=self)
+    def clicked_row(self,tree,event):
+        row=tree.identify_row(event.y)
+        if not row or tree.identify_region(event.x,event.y) not in ('cell','tree'): return None
+        tree.selection_set(row); tree.focus(row)
+        return row
+    def popup(self,event,items):
+        menu=tk.Menu(self,tearoff=False,bg=CARD,fg=TEXT,activebackground=ACCENT,activeforeground='white')
+        for label,action in items:
+            menu.add_command(label=label,command=action) if action else menu.add_separator()
+        try: menu.tk_popup(event.x_root,event.y_root)
+        finally: menu.grab_release()
+    def follower_open(self,event):
+        row=self.clicked_row(self.tree,event)
+        if row: self.open_url(profile_url(self.tree.set(row,'user')))
+        return 'break'
+    def follower_menu(self,event):
+        row=self.clicked_row(self.tree,event)
+        if not row: return
+        name=self.tree.set(row,'user'); url=profile_url(name)
+        items=[('Copy username',lambda:self.copy_text(name))]
+        if url: items=[('Open Instagram profile',lambda:self.open_url(url)),('Copy profile URL',lambda:self.copy_text(url)),('',None)]+items
+        self.popup(event,items); return 'break'
+    def clear_data_links(self):
+        for w in self.data_link_bar.winfo_children(): w.destroy()
+    def show_data_links(self,record):
+        self.clear_data_links(); links,owner,comment=activity_actions(record)
+        for i,url in enumerate(links[:4],1):
+            label='Open on Instagram' if len(links)==1 else f'Open post {i}'
+            ttk.Button(self.data_link_bar,text=label,command=lambda u=url:self.open_url(u)).pack(side='left',padx=3)
+        if profile_url(owner): ttk.Button(self.data_link_bar,text="Open author's profile",command=lambda:self.open_url(profile_url(owner))).pack(side='left',padx=3)
+        if comment is not None and not links: self.label(self.data_link_bar,'Post link not in export.',9,MUTED,PANEL).pack(side='left',padx=5)
+    def data_menu(self,event):
+        row=self.clicked_row(self.data_tree,event)
+        if not row: return
+        record=self.data_filtered[int(row)]; links,owner,comment=activity_actions(record); items=[]
+        for i,url in enumerate(links,1):
+            suffix='' if len(links)==1 else f' {i}'
+            items.extend([('Open on Instagram'+suffix,lambda u=url:self.open_url(u)),('Copy link'+suffix,lambda u=url:self.copy_text(u))])
+        url=profile_url(owner)
+        if url: items.extend([("Open author's profile",lambda:self.open_url(url)),('Copy profile URL',lambda:self.copy_text(url)),('Copy username',lambda:self.copy_text(owner))])
+        if comment is not None: items.append(('Copy comment',lambda:self.copy_text(comment)))
+        items.append(('Copy entire record',lambda:self.copy_text(json.dumps(record,ensure_ascii=False,indent=2))))
+        self.popup(event,items); return 'break'
+    def data_open(self,event):
+        row=self.clicked_row(self.data_tree,event)
+        if not row: return
+        links,owner,comment=activity_actions(self.data_filtered[int(row)])
+        if len(links)==1: self.open_url(links[0])
+        elif len(links)>1: self.data_menu(event)
+        else: self.select_data(); self.global_status.config(text='No direct post link in this record. Right-click for available actions.')
+        return 'break'
+    def toggle_media_date(self):
+        self.media_sort.set('Oldest first' if self.media_sort.get()=='Newest first' else 'Newest first'); self.filter_media()
+    def media_open_row(self,event):
+        row=self.clicked_row(self.media_tree,event)
+        if row: self.open_media(self.media_filtered[int(row)])
+        return 'break'
+    def media_menu(self,event):
+        row=self.clicked_row(self.media_tree,event)
+        if not row: return
+        name=self.media_filtered[int(row)]
+        items=[('Open full size / Play',lambda:self.open_media(name)),('Open file location',lambda:self.open_media_location(name)),('',None),('Copy full file path',lambda:self.copy_full_media_path(name)),('Copy archive path',lambda:self.copy_text(name)),('Copy filename',lambda:self.copy_text(PurePosixPath(name).name)),('',None),('Save a copy',lambda:self.save_media(name))]
+        self.popup(event,items); return 'break'
     def read_text(self,n):
         text=self.archive.read(n).decode('utf-8-sig',errors='replace')
         if n.lower().endswith(('.html','.htm')):
@@ -585,15 +777,54 @@ class Analyzer(Tracker):
                 total+=len(b)
                 if total>MAX_MEDIA: raise ValueError('1 GB limit exceeded.')
                 out.write(b)
+    def temporary_media_path(self,n):
+        """Materialize one file, with a recognizable safe basename, under the private temp root."""
+        p=self.temporary_files.get(n)
+        if p and p.is_file(): return p
+        name=PurePosixPath(n).name
+        # Archive filenames may contain characters or reserved names invalid on Windows.
+        name=re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name).rstrip(' .')
+        suffix=Path(n).suffix.lower()
+        if not name or Path(name).suffix.lower()!=suffix or len(name.encode('utf-8'))>180:
+            name='media'+suffix
+        if re.fullmatch(r'(?i:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])',name.split('.')[0]):
+            name='_'+name
+        directory=Path(tempfile.mkdtemp(prefix='media_',dir=self.temp.name))
+        p=directory/name
+        try: self.copy_media(n,p)
+        except Exception:
+            shutil.rmtree(directory,ignore_errors=True); raise
+        self.temporary_files[n]=p
+        return p
+    def media_location_path(self,n):
+        if not self.archive or n not in self.archive.files or Path(n).suffix.lower() not in MEDIA:
+            raise ValueError('Select a supported media file.')
+        z,p,_=self.archive.files[n]
+        if z is not None: return self.temporary_media_path(n)
+        original=p.resolve(strict=True)
+        if not original.is_file() or not any(root.is_dir() and original.is_relative_to(root.resolve()) for root in self.archive.paths):
+            raise ValueError('The original file is no longer available inside the export folder.')
+        return original
+    def open_media_location(self,n):
+        try:
+            p=self.media_location_path(n)
+            if sys.platform=='win32':
+                # Explorer expects /select,"path", including quotes for spaces.
+                subprocess.Popen(f'explorer.exe /select,"{p}"')
+            elif sys.platform=='darwin': subprocess.Popen(['open','-R',str(p)])
+            else: subprocess.Popen(['xdg-open',str(p.parent)])
+            self.global_status.config(text='Opened file location.' if sys.platform in ('win32','darwin') else 'Opened containing folder.')
+        except Exception as e: messagebox.showerror('Could not open file location',str(e),parent=self)
+    def copy_full_media_path(self,n):
+        try:
+            p=self.media_location_path(n); self.copy_text(str(p))
+            if self.archive.files[n][0] is not None:
+                self.global_status.config(text='Copied temporary file path. Valid while this archive is open.')
+        except Exception as e: messagebox.showerror('Could not copy file path',str(e),parent=self)
     def open_media(self,n):
         if not n or not self.archive or n not in self.archive.files or Path(n).suffix.lower() not in MEDIA: return
         try:
-            p=self.temporary_files.get(n)
-            if not p or not p.exists():
-                fd,name=tempfile.mkstemp(suffix=Path(n).suffix.lower(),dir=self.temp.name); os.close(fd); p=Path(name)
-                try: self.copy_media(n,p)
-                except Exception: p.unlink(missing_ok=True); raise
-                self.temporary_files[n]=p
+            p=self.temporary_media_path(n)
             if sys.platform=='win32': os.startfile(str(p))
             elif sys.platform=='darwin': subprocess.Popen(['open',str(p)])
             else: subprocess.Popen(['xdg-open',str(p)])

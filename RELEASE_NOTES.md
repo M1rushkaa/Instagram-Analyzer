@@ -1,15 +1,16 @@
-# Instagram Analyzer v2.0.1 — First public release
+# Instagram Analyzer v2.1.0 — New features & improvements
 
-A private, offline desktop tool for exploring Instagram data exports.
+A new release of the private, offline Instagram archive reader.
 
-- Follower and unfollower tracking with saved snapshots and CSV export.
-- JSON message viewer, conversation statistics and local media gallery.
-- Instagram and Threads follower-list separation, improved audio/video filtering, larger photo previews and clearer navigation.
-- Activity and account-data browser, including an All files tab for unfamiliar export categories.
-- English PDF guide, Windows BAT launcher, and plain-text startup instructions.
+## What's new
+- Followers: open Instagram profiles by double-click or right-click; copy profile URLs and usernames.
+- Activity: open and copy available post/reel links, open author profiles, copy comments and entire records.
+- Gallery: Date column, newest/oldest sorting, media metadata dates and Unknown when no date is available.
+- Gallery: open file location in Explorer, copy full or archive paths and filenames, play or save a copy.
+- Cleaner top tabs without the dotted focus decoration.
+- Updated English PDF and startup documentation.
 
-**Download:** `Instagram_Analyzer_v2.0.1.zip` from Assets, extract all files, and follow `HOW_TO_START.txt`.
+## Requirements and notes
+Python 3.10+ with Tkinter; optional Pillow. Extract the ZIP and follow HOW_TO_START.txt. No standalone EXE yet. Use a complete all-time JSON export. Comments without an exported post URL cannot open the exact post. ZIP media paths are temporary. Instagram links open your browser and require internet access; archive processing remains local.
 
-**Requirements:** Python 3.10+ with Tkinter; optional Pillow for richer photo previews. This is the Python edition, not a standalone EXE. Full, all-time JSON exports are recommended. The app reads your data locally; it does not sign in to Instagram.
-
-This first public release consolidates the earlier private 2.0 development builds. Automated tests and synthetic archive GUI smoke tests passed; the exact release has not been independently verified on Windows.
+Automated tests passed on synthetic data. The exact release package has not been independently verified on Windows. The previous v2.0.1 release remains available.

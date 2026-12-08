@@ -1,4 +1,4 @@
-INSTAGRAM ANALYZER 2.0.1 — WINDOWS QUICK START
+INSTAGRAM ANALYZER 2.1.0 — WINDOWS QUICK START
 ================================================
 
 This is the Python edition. It is not a standalone EXE.
@@ -31,7 +31,8 @@ This is the Python edition. It is not a standalone EXE.
    This requires internet for installation only. The app runs offline.
    Without Pillow, use the default photo viewer for JPEG/WebP and other formats.
 
-6. EXPORT SETTINGS: Meta Accounts Center > Export your information.
+6. EXPORT SETTINGS: https://accountscenter.instagram.com/
+   Your information and permissions > Export your information.
    Choose Instagram, export to device, All available information, All time,
    JSON, Higher quality. Select every ZIP part of that same export in the
    app using Import ZIP (multiple parts), or open the extracted folder.
@@ -46,6 +47,14 @@ This is the Python edition. It is not a standalone EXE.
    If chats are missing, confirm JSON and messages are included. For media
    playback, use a local player supporting the exported file format.
    Never upload your private export to a public issue or an unknown website.
+
+9. NEW IN 2.1.0: Right-click followers to open/copy profile links; right-click
+   activity rows to open/copy available post links or copy record details.
+   Comments without a post URL cannot open the exact post. Gallery dates use
+   export metadata, not extraction dates. Sort with the Date heading or the
+   sort menu. Right-click media to open its file location or copy its full path.
+   For ZIP files this path is temporary; Save a copy keeps a permanent file.
+   Opening an Instagram link launches your browser and needs internet access.
 
 Full instructions: Instagram_Analyzer_User_Guide.pdf
 Source and feature overview: README.md

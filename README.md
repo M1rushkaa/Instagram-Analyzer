@@ -1,4 +1,4 @@
-# Instagram Analyzer 2.0.1
+# Instagram Analyzer 2.1.0
 
 A private, offline desktop application for exploring your Instagram data export. Track follower changes, browse archived conversations and media, and inspect account activity without signing in to Instagram or uploading your archive to a third-party service.
 
@@ -6,7 +6,7 @@ A private, offline desktop application for exploring your Instagram data export.
 
 ## Download and requirements
 
-Download the release ZIP from **Releases** and extract it completely. This is the Python edition, not a standalone EXE.
+Download the release ZIP from **[Releases](https://github.com/M1rushkaa/Instagram-Analyzer/releases/latest)** and extract it completely. This is the Python edition, not a standalone EXE.
 
 - Windows 10 or 11 (64-bit recommended).
 - Python 3.10 or newer with Tkinter. Download from [python.org](https://www.python.org/downloads/windows/).
@@ -49,9 +49,19 @@ In [Meta Accounts Center](https://accountscenter.instagram.com/), open **Your in
 
 ![Gallery with fictional sample media](screenshots/gallery.png)
 
+## New in 2.1.0
+
+- **Followers:** right-click a username to open its Instagram profile, copy the profile URL or copy the username. Double-click opens the profile.
+- **Activity and data:** right-click records to open or copy available post links, open an author's profile, or copy a comment, username or entire record. The detail panel also offers link buttons. Double-click opens a single available post link. Comments without a post URL cannot be linked to the exact post; the author's profile is available when exported.
+- **Gallery:** a Date column uses message timestamps or available post/story metadata. Sort by File path, Newest first or Oldest first; missing dates are Unknown and appear last in date sorts. Click the Date heading to toggle chronological order.
+- **Gallery context menu:** Open file location, Copy full file path, Copy archive path, Copy filename, Open full size / Play and Save a copy. An extracted export uses the original file location; ZIP media is temporarily extracted with a safe filename. On Windows, Explorer selects the file. Temporary paths may stop working when the archive closes.
+- **Interface:** removed the dotted focus decoration from the top tabs while retaining their selected styling.
+
+The screenshots above are from the previous release and illustrate the unchanged main layout; they do not show every new control.
+
 ## Privacy and limitations
 
-- No Instagram login, API token, network client, telemetry or subscription. Your export is read locally; external media players may have their own network behavior.
+- No Instagram login, API token, telemetry or subscription. Your export is read locally. Opening an Instagram link explicitly launches your default browser and requires internet access; external media players may have their own network behavior.
 - Follower snapshots are stored **unencrypted** in `%LOCALAPPDATA%\InstagramFollowerTracker\history.json`. Keep backups if needed; Clear history removes saved snapshots, not the original export. Older tracker history is reused.
 - Compare only complete exports of the same account, from oldest to newest. A missing username can indicate a rename, deactivation or incomplete export, not necessarily an unfollow. At least two saved snapshots are required for changes. Choose No at the save prompt to preview without saving.
 - Media opened in external players creates temporary local copies. Cleanup is attempted when closing the archive or app; files may remain if another process holds them open or the app is forcibly terminated.
@@ -71,7 +81,7 @@ Run the included automated tests from the project directory:
 py -3 -m unittest -v
 ```
 
-The first public release was checked with synthetic archives and a Linux GUI smoke test. The developer's previous build was used on Windows, but this exact release has not been independently tested on Windows or against every Meta export format.
+Version 2.0.1 was successfully used on Windows 11 with real Instagram exports, as reported by the developer. Version 2.1.0 was checked with automated tests on synthetic data; the exact release package has not been independently verified on Windows or against every Meta export format.
 
 ## License
 
